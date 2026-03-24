@@ -1,0 +1,405 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useState, useEffect, useRef } from "react";
+import { GoogleGenAI, GenerateContentResponse, Modality } from "@google/genai";
+import { Music, Send, Loader2, Play, FileText, Layout, RefreshCw, Download, Volume2, Pause } from "lucide-react";
+import abcjs from "abcjs";
+import ReactMarkdown from "react-markdown";
+
+// Initialize Gemini API
+const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || "" });
+
+interface MusicResult {
+  lyrics: string;
+  chords: string;
+  abcNotation: string;
+  explanation: string;
+}
+
+export default function App() {
+  const [prompt, setPrompt] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<MusicResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const notationRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [synthControl, setSynthControl] = useState<any>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [vocalAudioUrl, setVocalAudioUrl] = useState<string | null>(null);
+  const [isVocalPlaying, setIsVocalPlaying] = useState(false);
+  const vocalAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Render ABC notation and prepare audio when result changes
+  useEffect(() => {
+    if (result?.abcNotation && notationRef.current) {
+      const visualObjs = abcjs.renderAbc(notationRef.current, result.abcNotation, {
+        responsive: "resize",
+        paddingleft: 0,
+        paddingright: 0,
+        paddingtop: 0,
+        paddingbottom: 0,
+        scale: 0.85
+      });
+
+      // Audio Player Setup
+      if (visualObjs.length > 0 && abcjs.synth.supportsAudio()) {
+        const newSynthControl = new abcjs.synth.SynthController();
+        setSynthControl(newSynthControl);
+        
+        const midiBuffer = new abcjs.synth.CreateSynth();
+        midiBuffer.init({
+          visualObj: visualObjs[0],
+          options: {
+            soundFontUrl: "https://gleitz.github.io/midi-js-soundfonts/MusyngKite/"
+          }
+        }).then(() => {
+          newSynthControl.setTune(visualObjs[0], false).then(() => {
+            console.log("Audio ready");
+          });
+        });
+      }
+    }
+  }, [result]);
+
+  const handlePlay = () => {
+    if (synthControl) {
+      synthControl.play();
+      setIsPlaying(true);
+    }
+  };
+
+  const handlePause = () => {
+    if (synthControl) {
+      synthControl.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  const handleVocalPlay = () => {
+    if (vocalAudioRef.current) {
+      vocalAudioRef.current.play();
+      setIsVocalPlaying(true);
+    }
+  };
+
+  const handleVocalPause = () => {
+    if (vocalAudioRef.current) {
+      vocalAudioRef.current.pause();
+      setIsVocalPlaying(false);
+    }
+  };
+
+  const handleRestart = () => {
+    if (synthControl) {
+      synthControl.restart();
+      setIsPlaying(true);
+    }
+  };
+
+  const scrollToInput = () => {
+    inputRef.current?.scrollIntoView({ behavior: "smooth" });
+    inputRef.current?.focus();
+  };
+
+  const generateMusic = async () => {
+    if (!prompt.trim()) return;
+
+    setLoading(true);
+    setError(null);
+    setVocalAudioUrl(null);
+    setIsVocalPlaying(false);
+    try {
+      const model = "gemini-3.1-pro-preview";
+      const systemInstruction = `
+        당신은 어쿠스틱 및 유기적(Organic) 음악 전문 작곡가입니다. 디지털의 차가움이 아닌, 스튜디오 녹음이나 라이브 연주 같은 '날것'의 따뜻한 아날로그 질감을 구현하는 것이 목표입니다.
+
+        **유기적 사운드 구현 지침:**
+        1. **보컬 (Single Voice & Intimate)**: 
+           - **코러스 지양**: 여러 목소리가 겹치는 코러스나 레이어링 효과를 완전히 배제하고, 단 한 명의 가수가 바로 옆에서 부르는 듯한 **독창(Solo Voice)**의 선명함을 유지하세요.
+           - **강약 조절**: 기계적인 일정한 볼륨이 아닌, 가사의 감정에 따라 !p!에서 !f!까지 섬세하게 변화하는 다이나믹을 넣으세요.
+        2. **피아노 (Live Acoustic Piano)**:
+           - **라이브 질감**: 디지털 피아노의 차가움이 아닌, 실제 공연장의 그랜드 피아노나 업라이트 피아노의 **공명감**을 재현하세요. 
+           - **타건감**: 건반을 누르는 힘의 미세한 차이(Micro-dynamics)를 모든 음표에 적용하여 기계적인 느낌을 없애고, 페달을 밟은 듯한 풍성한 울림을 화음으로 표현하세요.
+        3. **현악기 및 기타 (Organic Strings)**: 
+           - **손가락 질감**: 줄을 훑는 소리(Grace notes)와 바디를 두드리는 소리(Short staccato)를 섞어 '날것'의 느낌을 강조하세요.
+        4. **제작 스타일 (Production Style)**: 
+           - 인위적인 리버브나 코러스 효과를 피하고, 악기 본연의 소리가 선명하게 들리는 **드라이(Dry)하면서도 따뜻한** 스튜디오 녹음 환경을 지향하세요.
+        5. **악기 지정 (Instrument Assignment)**: 
+           - '%%MIDI program'으로 악기를 지정하되(Piano=0, Guitar=24, Cello=42 등), ABC 표기법의 모든 디테일(강약, 아티큘레이션, 템포 변화)을 총동원하여 '아날로그'한 따뜻함을 만드세요.
+        
+        응답은 반드시 다음 JSON 형식을 따라야 합니다:
+        {
+          "lyrics": "가사 내용 (Markdown 형식 가능)",
+          "chords": "코드 진행 및 사용된 악기 구성 설명",
+          "abcNotation": "표준 ABC 표기법 (강약 기호와 아티큘레이션이 포함된 풍성한 악보)",
+          "explanation": "곡의 분위기, 선택한 악기 구성 및 어쿠스틱한 연주를 위한 작곡 의도 설명"
+        }
+        
+        한국어로 응답하세요.
+      `;
+
+      const response: GenerateContentResponse = await genAI.models.generateContent({
+        model,
+        contents: [{ parts: [{ text: `${prompt}에 대한 음악을 창작해줘.` }] }],
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+        },
+      });
+
+      const text = response.text;
+      if (text) {
+        const parsed: MusicResult = JSON.parse(text);
+        setResult(parsed);
+
+        // Generate Vocal TTS
+        try {
+          const isMale = prompt.includes("남자") || prompt.includes("남성");
+          const voiceName = isMale ? "Fenrir" : "Kore";
+          
+          const ttsResponse = await genAI.models.generateContent({
+            model: "gemini-2.5-flash-preview-tts",
+            contents: [{ parts: [{ text: `Read these lyrics with a warm, musical expression: ${parsed.lyrics}` }] }],
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  voiceName,
+                },
+              },
+            },
+          });
+
+          const base64Audio = ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+          if (base64Audio) {
+            const audioBlob = new Blob([Uint8Array.from(atob(base64Audio), c => c.charCodeAt(0))], { type: 'audio/mpeg' });
+            const audioUrl = URL.createObjectURL(audioBlob);
+            setVocalAudioUrl(audioUrl);
+          }
+        } catch (ttsErr) {
+          console.error("TTS generation error:", ttsErr);
+        }
+      }
+    } catch (err) {
+      console.error("Generation error:", err);
+      setError("음악을 생성하는 중 오류가 발생했습니다. 다시 시도해 주세요.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#fafaf9] text-[#1c1917] font-sans selection:bg-orange-100">
+      {/* Header */}
+      <header className="border-b border-stone-200 bg-white/80 backdrop-blur-md sticky top-0 z-10">
+        <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="bg-orange-500 p-2 rounded-xl shadow-lg shadow-orange-200">
+              <Music className="w-6 h-6 text-white" />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight">AI Music Studio</h1>
+          </div>
+          <div className="text-xs font-medium text-stone-400 uppercase tracking-widest">
+            Powered by Gemini 3.1 Pro
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-6 py-12">
+        {/* Input Section */}
+        <section className="mb-12">
+          <div className="bg-white rounded-3xl p-8 shadow-sm border border-stone-200 transition-all focus-within:shadow-md focus-within:border-orange-200">
+            <h2 className="text-2xl font-serif italic mb-6 text-stone-800">어떤 음악을 만들고 싶으신가요?</h2>
+            <div className="relative">
+              <textarea
+                ref={inputRef}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="예: 비 오는 날 카페에서 듣기 좋은 잔잔한 어쿠스틱 발라드..."
+                className="w-full h-32 bg-stone-50 rounded-2xl p-6 text-lg border-none focus:ring-2 focus:ring-orange-500/20 resize-none placeholder:text-stone-300"
+              />
+              <button
+                onClick={generateMusic}
+                disabled={loading || !prompt.trim()}
+                className="absolute bottom-4 right-4 bg-orange-500 hover:bg-orange-600 disabled:bg-stone-200 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 transition-all active:scale-95 shadow-lg shadow-orange-200 disabled:shadow-none"
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    창작 중...
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-5 h-5" />
+                    음악 생성하기
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {error && (
+          <div className="mb-8 p-4 bg-red-50 text-red-600 rounded-xl border border-red-100 flex items-center gap-3">
+            <RefreshCw className="w-5 h-5" />
+            {error}
+          </div>
+        )}
+
+        {/* Result Section */}
+        {result && (
+          <div className="space-y-12 animate-in fade-in slide-in-from-bottom-4 duration-700">
+            {/* Current Prompt Info */}
+            <div className="flex items-center justify-between bg-white/50 backdrop-blur-sm p-4 rounded-2xl border border-stone-100">
+              <div className="flex items-center gap-3">
+                <div className="w-2 h-2 bg-orange-500 rounded-full animate-pulse" />
+                <p className="text-sm text-stone-600 font-medium italic">"{prompt}"</p>
+              </div>
+              <button 
+                onClick={scrollToInput}
+                className="flex items-center gap-2 px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-sm uppercase tracking-widest transition-all active:scale-95 shadow-lg shadow-blue-200"
+              >
+                <RefreshCw className="w-4 h-4" />
+                수정하기
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              {/* Left Column: Lyrics & Chords */}
+              <div className="space-y-8">
+                {/* Lyrics Card */}
+                <div className="bg-white rounded-3xl p-8 shadow-sm border border-stone-100">
+                  <div className="flex items-center justify-between mb-6">
+                    <div className="flex items-center gap-2 text-orange-500">
+                      <FileText className="w-5 h-5" />
+                      <h3 className="font-bold uppercase tracking-widest text-xs">Lyrics</h3>
+                    </div>
+                    {vocalAudioUrl && (
+                      <div className="flex items-center gap-2">
+                        <audio 
+                          ref={vocalAudioRef} 
+                          src={vocalAudioUrl} 
+                          onEnded={() => setIsVocalPlaying(false)}
+                          className="hidden"
+                        />
+                        <button 
+                          onClick={isVocalPlaying ? handleVocalPause : handleVocalPlay}
+                          className="flex items-center gap-2 px-4 py-2 bg-orange-50 text-orange-600 rounded-full text-xs font-bold hover:bg-orange-100 transition-all"
+                        >
+                          {isVocalPlaying ? <Pause className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                          {isVocalPlaying ? "보컬 정지" : "보컬 가이드 듣기"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="prose prose-stone max-w-none">
+                    <ReactMarkdown>{result.lyrics}</ReactMarkdown>
+                  </div>
+                </div>
+
+                {/* Chords Card */}
+                <div className="bg-stone-900 rounded-3xl p-8 text-stone-100 shadow-xl">
+                  <div className="flex items-center gap-2 mb-6 text-orange-400">
+                    <Layout className="w-5 h-5" />
+                    <h3 className="font-bold uppercase tracking-widest text-xs">Chord Progression</h3>
+                  </div>
+                  <p className="text-xl font-mono leading-relaxed tracking-wide">
+                    {result.chords}
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Column: Notation & Explanation */}
+              <div className="space-y-8">
+                {/* Notation Card */}
+                <div className="bg-white rounded-3xl p-8 shadow-sm border border-stone-100 overflow-hidden">
+                  <div className="flex items-center justify-between mb-6">
+                    <div className="flex items-center gap-2 text-orange-500">
+                      <Music className="w-5 h-5" />
+                      <h3 className="font-bold uppercase tracking-widest text-xs">Melody Notation</h3>
+                    </div>
+                    <button className="text-stone-400 hover:text-orange-500 transition-colors">
+                      <Download className="w-5 h-5" />
+                    </button>
+                  </div>
+                  <div ref={notationRef} className="music-notation min-h-[120px] flex items-center justify-center bg-stone-50 rounded-2xl p-2" />
+                  
+                  {/* Custom Audio Player Controls */}
+                  <div className="mt-4 flex flex-col items-center gap-4 p-4 bg-stone-900 rounded-2xl shadow-inner">
+                    <div className="flex items-center gap-4">
+                      <button 
+                        onClick={handleRestart}
+                        className="p-4 bg-stone-800 hover:bg-stone-700 text-stone-300 rounded-full transition-all active:scale-90"
+                        title="처음부터"
+                      >
+                        <RefreshCw className="w-6 h-6" />
+                      </button>
+                      
+                      {isPlaying ? (
+                        <button 
+                          onClick={handlePause}
+                          className="p-6 bg-orange-500 hover:bg-orange-600 text-white rounded-full transition-all active:scale-95 shadow-lg shadow-orange-500/20"
+                          title="일시정지"
+                        >
+                          <Layout className="w-8 h-8 fill-current" />
+                        </button>
+                      ) : (
+                        <button 
+                          onClick={handlePlay}
+                          className="p-6 bg-orange-500 hover:bg-orange-600 text-white rounded-full transition-all active:scale-95 shadow-lg shadow-orange-500/20"
+                          title="재생"
+                        >
+                          <Play className="w-8 h-8 fill-current ml-1" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-stone-500 font-mono uppercase tracking-[0.2em]">
+                      AI Composer Audio Engine
+                    </div>
+                  </div>
+
+                  <div className="mt-4 text-[10px] text-stone-400 font-mono uppercase text-center">
+                    Rendered via ABCJS
+                  </div>
+                </div>
+
+              {/* Explanation Card */}
+              <div className="bg-orange-50 rounded-3xl p-8 border border-orange-100">
+                <h3 className="font-serif italic text-xl mb-4 text-orange-900">Composer's Note</h3>
+                <p className="text-orange-800/80 leading-relaxed">
+                  {result.explanation}
+                </p>
+              </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!result && !loading && (
+          <div className="text-center py-24 opacity-20">
+            <Music className="w-24 h-24 mx-auto mb-6" />
+            <p className="text-xl font-serif italic">AI와 함께 당신만의 음악을 시작해 보세요.</p>
+          </div>
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="max-w-5xl mx-auto px-6 py-12 border-t border-stone-200 mt-12">
+        <div className="flex flex-col md:flex-row justify-between items-center gap-6">
+          <div className="flex items-center gap-2 text-stone-400">
+            <Music className="w-4 h-4" />
+            <span className="text-sm font-medium">AI Music Studio &copy; 2026</span>
+          </div>
+          <div className="flex gap-8">
+            <a href="#" className="text-xs font-bold uppercase tracking-widest text-stone-400 hover:text-orange-500 transition-colors">About</a>
+            <a href="#" className="text-xs font-bold uppercase tracking-widest text-stone-400 hover:text-orange-500 transition-colors">Terms</a>
+            <a href="#" className="text-xs font-bold uppercase tracking-widest text-stone-400 hover:text-orange-500 transition-colors">Privacy</a>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
